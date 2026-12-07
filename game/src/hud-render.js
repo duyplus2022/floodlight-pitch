@@ -4,228 +4,239 @@
 
 import { STAGE_HEIGHT, STAGE_WIDTH, MATCH, FORMATIONS, CLUBS } from './config.js';
 
-const UI_FONT = '"Trebuchet MS", sans-serif';
-const CLOCK_FONT = '"Consolas", monospace';
+const FONT = '"Trebuchet MS", sans-serif';
+const MONO = '"Consolas", monospace';
 
 export function formatMatchClock(timeElapsed) {
-  const ratio = Math.min(1, Math.max(0, timeElapsed / MATCH.realDurationSec));
-  const totalSimSeconds = Math.floor(ratio * MATCH.displayMinutes * 60);
-  const mins = Math.floor(totalSimSeconds / 60);
-  const secs = totalSimSeconds % 60;
-  const pad = (n) => String(n).padStart(2, '0');
-  return pad(mins) + ':' + pad(secs);
+  const frac = Math.min(1, Math.max(0, timeElapsed / MATCH.realDurationSec));
+  const secs = Math.floor(frac * MATCH.displayMinutes * 60);
+  const mm = Math.floor(secs / 60);
+  const ss = secs % 60;
+  const two = (n) => String(n).padStart(2, '0');
+  return two(mm) + ':' + two(ss);
 }
 
 // Home possession share (0..100) from the running tick counts.
-export function homePossessionPercent(match) {
-  const total = match.stats.possessionTicks.home + match.stats.possessionTicks.away;
-  const share = match.stats.possessionTicks.home / Math.max(1, total);
+export function homePossessionPercent(m) {
+  const total = m.stats.possessionTicks.home + m.stats.possessionTicks.away;
+  const share = m.stats.possessionTicks.home / Math.max(1, total);
   return Math.round(share * 100);
 }
 
 // A filled rounded panel with a thin rim, the HUD's basic building block.
-function panel(g, x, y, w, h, radius, fill, rim, rimWidth) {
-  g.fillStyle = fill;
-  g.beginPath();
-  g.roundRect(x, y, w, h, radius);
-  g.fill();
+function panel(ctx, x, y, w, h, radius, fill, rim, rimWidth) {
+  ctx.fillStyle = fill;
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, radius);
+  ctx.fill();
   if (rim !== undefined) {
-    g.strokeStyle = rim;
-    g.lineWidth = rimWidth === undefined ? 1.5 : rimWidth;
-    g.stroke();
+    ctx.strokeStyle = rim;
+    if (rimWidth === undefined) ctx.lineWidth = 1.5;
+    else ctx.lineWidth = rimWidth;
+    ctx.stroke();
   }
 }
 
-function label(g, str, x, y, font, color, align, baseline) {
-  g.font = font;
-  g.fillStyle = color;
-  g.textAlign = align === undefined ? 'left' : align;
-  g.textBaseline = baseline === undefined ? 'middle' : baseline;
-  g.fillText(str, x, y);
+function text(ctx, str, x, y, font, color, align, baseline) {
+  ctx.font = font;
+  ctx.fillStyle = color;
+  if (align === undefined) ctx.textAlign = 'left';
+  else ctx.textAlign = align;
+  if (baseline === undefined) ctx.textBaseline = 'middle';
+  else ctx.textBaseline = baseline;
+  ctx.fillText(str, x, y);
 }
 
-export function renderHudOverlay(g, match) {
-  paintScoreboard(g, match);
-  paintTacticalBar(g, match);
+export function renderHudOverlay(ctx, m) {
+  scoreboard(ctx, m);
+  tacticBar(ctx, m);
 
-  if (match.phase === 'goal' && match.lastGoal) paintGoalBanner(g, match.lastGoal);
-  else if (match.phase === 'title') paintTitleScreen(g);
-  else if (match.phase === 'fulltime') paintFullTimeReport(g, match);
+  if (m.phase === 'goal' && m.lastGoal) goalBanner(ctx, m.lastGoal);
+  else if (m.phase === 'title') titleScreen(ctx);
+  else if (m.phase === 'fulltime') fullTimeReport(ctx, m);
 }
 
-function paintScoreboard(g, match) {
-  const boxW = 470;
-  const boxH = 48;
-  const x = (STAGE_WIDTH - boxW) / 2;
-  const y = 14;
-  const midX = x + boxW / 2;
+function scoreboard(ctx, m) {
+  const w = 470;
+  const h = 48;
+  const bx = (STAGE_WIDTH - w) / 2;
+  const by = 14;
+  const cx = bx + w / 2;
 
-  panel(g, x, y, boxW, boxH, 10, 'rgba(9, 17, 28, 0.92)', 'rgba(255, 255, 255, 0.22)');
+  panel(ctx, bx, by, w, h, 10, 'rgba(9, 17, 28, 0.92)', 'rgba(255, 255, 255, 0.22)');
 
   // Team colour blocks.
-  panel(g, x + 6, y + 6, 134, 36, 7, CLUBS.home.primary);
-  panel(g, x + boxW - 140, y + 6, 134, 36, 7, CLUBS.away.primary);
+  panel(ctx, bx + 6, by + 6, 134, 36, 7, CLUBS.home.primary);
+  panel(ctx, bx + w - 140, by + 6, 134, 36, 7, CLUBS.away.primary);
 
   // Team codes and names.
-  label(g, 'SOL', x + 18, y + 24, 'bold 16px ' + UI_FONT, '#ffffff');
-  label(g, 'SOLARIS', x + 56, y + 24, 'bold 10px ' + UI_FONT, 'rgba(255,255,255,0.82)');
-  label(g, 'VAN', x + boxW - 18, y + 24, 'bold 16px ' + UI_FONT, '#ffffff', 'right');
-  label(g, 'VANGUARD', x + boxW - 58, y + 24, 'bold 10px ' + UI_FONT, 'rgba(255,255,255,0.82)', 'right');
+  text(ctx, 'SOL', bx + 18, by + 24, 'bold 16px ' + FONT, '#ffffff');
+  text(ctx, 'SOLARIS', bx + 56, by + 24, 'bold 10px ' + FONT, 'rgba(255,255,255,0.82)');
+  text(ctx, 'VAN', bx + w - 18, by + 24, 'bold 16px ' + FONT, '#ffffff', 'right');
+  text(ctx, 'VANGUARD', bx + w - 58, by + 24, 'bold 10px ' + FONT, 'rgba(255,255,255,0.82)', 'right');
 
   // Score digits.
-  label(g, '' + match.score.home, x + 166, y + 25, 'bold 26px ' + UI_FONT, '#ffe56b', 'center');
-  label(g, '' + match.score.away, x + boxW - 166, y + 25, 'bold 26px ' + UI_FONT, '#ffe56b', 'center');
+  text(ctx, '' + m.score.home, bx + 166, by + 25, 'bold 26px ' + FONT, '#ffe56b', 'center');
+  text(ctx, '' + m.score.away, bx + w - 166, by + 25, 'bold 26px ' + FONT, '#ffe56b', 'center');
 
   // Clock badge in the middle.
-  panel(g, x + 190, y + 7, 90, 34, 6, '#16273c');
+  panel(ctx, bx + 190, by + 7, 90, 34, 6, '#16273c');
 
-  let halfTag = '1ST';
-  if (match.phase === 'fulltime') halfTag = 'FT';
-  else if (match.timeElapsed >= MATCH.realDurationSec * 0.5) halfTag = '2ND';
-  label(g, formatMatchClock(match.timeElapsed), midX, y + 20, 'bold 16px ' + CLOCK_FONT, '#7dffb2', 'center');
-  label(g, halfTag, midX, y + 34, 'bold 9px ' + UI_FONT, '#a8c2d9', 'center');
+  let half = '1ST';
+  if (m.phase === 'fulltime') half = 'FT';
+  else if (m.timeElapsed >= MATCH.realDurationSec * 0.5) half = '2ND';
+  text(ctx, formatMatchClock(m.timeElapsed), cx, by + 20, 'bold 16px ' + MONO, '#7dffb2', 'center');
+  text(ctx, half, cx, by + 34, 'bold 9px ' + FONT, '#a8c2d9', 'center');
 
   // Brand tag, top left.
-  panel(g, 22, 16, 174, 34, 8, 'rgba(9, 17, 28, 0.86)');
-  label(g, 'FLOODLIGHT PITCH', 36, 33, 'bold 13px ' + UI_FONT, '#f6c343');
+  panel(ctx, 22, 16, 174, 34, 8, 'rgba(9, 17, 28, 0.86)');
+  text(ctx, 'FLOODLIGHT PITCH', 36, 33, 'bold 13px ' + FONT, '#f6c343');
 
   // Possession / shots mini-bug, top right.
-  const homePoss = homePossessionPercent(match);
-  panel(g, STAGE_WIDTH - 228, 16, 206, 34, 8, 'rgba(9, 17, 28, 0.86)');
-  const bug = 'POSS ' + homePoss + '%-' + (100 - homePoss) + '%  |  SHOTS '
-    + match.stats.shots.home + '-' + match.stats.shots.away;
-  label(g, bug, STAGE_WIDTH - 34, 33, 'bold 11px ' + UI_FONT, '#d7e8f7', 'right');
+  const poss = homePossessionPercent(m);
+  panel(ctx, STAGE_WIDTH - 228, 16, 206, 34, 8, 'rgba(9, 17, 28, 0.86)');
+  const line = 'POSS ' + poss + '%-' + (100 - poss) + '%  |  SHOTS '
+    + m.stats.shots.home + '-' + m.stats.shots.away;
+  text(ctx, line, STAGE_WIDTH - 34, 33, 'bold 11px ' + FONT, '#d7e8f7', 'right');
 }
 
-function paintTacticalBar(g, match) {
-  const barY = STAGE_HEIGHT - 44;
-  g.fillStyle = 'rgba(8, 15, 24, 0.90)';
-  g.fillRect(0, barY, STAGE_WIDTH, 44);
-  g.strokeStyle = 'rgba(255,255,255,0.14)';
-  g.lineWidth = 1;
-  g.beginPath();
-  g.moveTo(0, barY);
-  g.lineTo(STAGE_WIDTH, barY);
-  g.stroke();
+function tacticBar(ctx, m) {
+  const y = STAGE_HEIGHT - 44;
+  ctx.fillStyle = 'rgba(8, 15, 24, 0.90)';
+  ctx.fillRect(0, y, STAGE_WIDTH, 44);
+  ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, y);
+  ctx.lineTo(STAGE_WIDTH, y);
+  ctx.stroke();
 
-  const controlled = match.players.find((p) => p.id === match.controlledId) ?? match.players[3];
-  const shape = FORMATIONS[match.tacticIndex] ?? FORMATIONS[0];
+  const star = m.players.find((pl) => pl.id === m.controlledId) ?? m.players[3];
+  const form = FORMATIONS[m.tacticIndex] ?? FORMATIONS[0];
 
-  label(g, '#' + controlled.num + ' ' + controlled.name, 20, barY + 22, 'bold 13px ' + UI_FONT, '#ffffff');
+  text(ctx, '#' + star.num + ' ' + star.name, 20, y + 22, 'bold 13px ' + FONT, '#ffffff');
 
-  const stamColor = controlled.stamina < 24 ? '#ff5b5b' : '#4ce88b';
-  paintMeter(g, 118, barY + 15, 118, 14, controlled.stamina / 100, stamColor, 'STAMINA');
-  const pressColor = match.teamPressActive ? '#ffe047' : '#58b4ff';
-  paintMeter(g, 250, barY + 15, 108, 14, match.teamPressEnergy / 100, pressColor, 'PRESS');
+  let stam = '#4ce88b';
+  if (star.stamina < 24) stam = '#ff5b5b';
+  meter(ctx, 118, y + 15, 118, 14, star.stamina / 100, stam, 'STAMINA');
+  let press = '#58b4ff';
+  if (m.teamPressActive) press = '#ffe047';
+  meter(ctx, 250, y + 15, 108, 14, m.teamPressEnergy / 100, press, 'PRESS');
 
   // Current shape pill.
-  panel(g, 370, barY + 10, 130, 24, 5, '#1b3149');
-  label(g, shape.label, 435, barY + 22, 'bold 11px ' + UI_FONT, '#f6c343', 'center');
+  panel(ctx, 370, y + 10, 130, 24, 5, '#1b3149');
+  text(ctx, form.label, 435, y + 22, 'bold 11px ' + FONT, '#f6c343', 'center');
 
   // Commentary ticker, clipped to its own box so it never overlaps the legend.
-  g.save();
-  g.beginPath();
-  g.rect(514, barY, 376, 44);
-  g.clip();
-  label(g, match.commentary, 518, barY + 22, 'bold 12px ' + UI_FONT, '#e7f2fc');
-  g.restore();
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(514, y, 376, 44);
+  ctx.clip();
+  text(ctx, m.commentary, 518, y + 22, 'bold 12px ' + FONT, '#e7f2fc');
+  ctx.restore();
 
   // Controls legend, right aligned.
-  const legend = 'WASD Move • LMB/Space Shoot • RMB/J Pass • Shift Sprint • E Press';
-  label(g, legend, STAGE_WIDTH - 16, barY + 22, '11px ' + UI_FONT, '#97b2c9', 'right');
+  const keys = 'WASD Move • LMB/Space Shoot • RMB/J Pass • Shift Sprint • E Press';
+  text(ctx, keys, STAGE_WIDTH - 16, y + 22, '11px ' + FONT, '#97b2c9', 'right');
 }
 
-function paintMeter(g, x, y, w, h, ratio, color, caption) {
-  const clamped = Math.max(0, Math.min(1, ratio));
-  panel(g, x, y, w, h, 4, '#162435');
-  g.fillStyle = color;
-  g.beginPath();
-  g.roundRect(x + 1, y + 1, (w - 2) * clamped, h - 2, 3);
-  g.fill();
+function meter(ctx, x, y, w, h, fill, color, tag) {
+  let r = fill;
+  if (r < 0) r = 0;
+  if (r > 1) r = 1;
+  panel(ctx, x, y, w, h, 4, '#162435');
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.roundRect(x + 1, y + 1, (w - 2) * r, h - 2, 3);
+  ctx.fill();
   // Label drawn twice (dark offset, then white) so it reads on any fill.
-  g.save();
-  g.font = 'bold 9px ' + UI_FONT;
-  g.textAlign = 'center';
-  g.textBaseline = 'middle';
-  g.fillStyle = 'rgba(0, 0, 0, 0.72)';
-  g.fillText(caption, x + w / 2 + 0.8, y + h / 2 + 1.3);
-  g.fillStyle = '#ffffff';
-  g.fillText(caption, x + w / 2, y + h / 2 + 0.5);
-  g.restore();
+  ctx.save();
+  ctx.font = 'bold 9px ' + FONT;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
+  ctx.fillText(tag, x + w / 2 + 0.8, y + h / 2 + 1.3);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(tag, x + w / 2, y + h / 2 + 0.5);
+  ctx.restore();
 }
 
-function paintGoalBanner(g, goal) {
-  const team = CLUBS[goal.team];
-  const bx = STAGE_WIDTH / 2 - 250;
-  const by = 82;
-  g.save();
-  panel(g, bx, by, 500, 74, 12, 'rgba(9, 17, 28, 0.92)', team.secondary, 3);
-  panel(g, bx + 8, by + 8, 126, 58, 8, team.primary);
+function goalBanner(ctx, goal) {
+  const club = CLUBS[goal.team];
+  const x = STAGE_WIDTH / 2 - 250;
+  const y = 82;
+  ctx.save();
+  panel(ctx, x, y, 500, 74, 12, 'rgba(9, 17, 28, 0.92)', club.secondary, 3);
+  panel(ctx, x + 8, y + 8, 126, 58, 8, club.primary);
 
-  label(g, 'GOAL!', bx + 71, by + 38, 'bold 30px ' + UI_FONT, '#ffe56b', 'center');
-  label(g, goal.scorerName + ' #' + goal.scorerNum + '  —  ' + goal.minute + "'", bx + 150, by + 29, 'bold 21px ' + UI_FONT, '#ffffff');
-  label(g, team.name + ' SEND THE STANDS INTO RAPTURE', bx + 150, by + 52, 'bold 13px ' + UI_FONT, '#b4cfe8');
-  g.restore();
+  text(ctx, 'GOAL!', x + 71, y + 38, 'bold 30px ' + FONT, '#ffe56b', 'center');
+  text(ctx, goal.scorerName + ' #' + goal.scorerNum + '  —  ' + goal.minute + "'", x + 150, y + 29, 'bold 21px ' + FONT, '#ffffff');
+  text(ctx, club.name + ' SEND THE STANDS INTO RAPTURE', x + 150, y + 52, 'bold 13px ' + FONT, '#b4cfe8');
+  ctx.restore();
 }
 
-function paintTitleScreen(g) {
-  const w = 520;
-  const h = 236;
-  const x = (STAGE_WIDTH - w) / 2;
-  const y = (STAGE_HEIGHT - h) / 2 - 12;
+function titleScreen(ctx) {
+  const pw = 520;
+  const ph = 236;
+  const x = (STAGE_WIDTH - pw) / 2;
+  const y = (STAGE_HEIGHT - ph) / 2 - 12;
   const cx = STAGE_WIDTH / 2;
 
-  panel(g, x, y, w, h, 14, 'rgba(8, 16, 28, 0.88)', '#f6c343', 2.5);
+  panel(ctx, x, y, pw, ph, 14, 'rgba(8, 16, 28, 0.88)', '#f6c343', 2.5);
 
-  label(g, 'NIGHT STADIUM 5v5 TACTICAL SOCCER', cx, y + 34, 'bold 13px ' + UI_FONT, '#f6c343', 'center');
-  label(g, 'FLOODLIGHT PITCH', cx, y + 78, 'bold 40px ' + UI_FONT, '#ffffff', 'center');
-  label(g, 'SOLARIS FC vs VANGUARD SC  •  90-MINUTE FLOODLIGHT MATCH', cx, y + 114, '15px ' + UI_FONT, '#cfe1f2', 'center');
-  label(g, 'Shape passing moves, manage stamina, call team press, unleash rising shots', cx, y + 142, '13px ' + UI_FONT, '#9ec4e4', 'center');
+  text(ctx, 'NIGHT STADIUM 5v5 TACTICAL SOCCER', cx, y + 34, 'bold 13px ' + FONT, '#f6c343', 'center');
+  text(ctx, 'FLOODLIGHT PITCH', cx, y + 78, 'bold 40px ' + FONT, '#ffffff', 'center');
+  text(ctx, 'SOLARIS FC vs VANGUARD SC  •  90-MINUTE FLOODLIGHT MATCH', cx, y + 114, '15px ' + FONT, '#cfe1f2', 'center');
+  text(ctx, 'Shape passing moves, manage stamina, call team press, unleash rising shots', cx, y + 142, '13px ' + FONT, '#9ec4e4', 'center');
 
-  panel(g, cx - 126, y + 166, 252, 44, 9, '#d92836');
-  label(g, 'CLICK OR PRESS ENTER TO KICK OFF', cx, y + 189, 'bold 17px ' + UI_FONT, '#ffffff', 'center');
+  panel(ctx, cx - 126, y + 166, 252, 44, 9, '#d92836');
+  text(ctx, 'CLICK OR PRESS ENTER TO KICK OFF', cx, y + 189, 'bold 17px ' + FONT, '#ffffff', 'center');
 }
 
-function paintFullTimeReport(g, match) {
-  const w = 540;
-  const h = 328;
-  const x = (STAGE_WIDTH - w) / 2;
-  const y = (STAGE_HEIGHT - h) / 2 - 8;
+function fullTimeReport(ctx, m) {
+  const pw = 540;
+  const ph = 328;
+  const x = (STAGE_WIDTH - pw) / 2;
+  const y = (STAGE_HEIGHT - ph) / 2 - 8;
   const cx = STAGE_WIDTH / 2;
 
-  panel(g, x, y, w, h, 14, 'rgba(7, 14, 24, 0.93)', '#f6c343', 2.5);
+  panel(ctx, x, y, pw, ph, 14, 'rgba(7, 14, 24, 0.93)', '#f6c343', 2.5);
 
-  let winner = 'FULL-TIME DRAW';
-  if (match.score.home > match.score.away) winner = 'SOLARIS FC VICTORY';
-  else if (match.score.away > match.score.home) winner = 'VANGUARD SC VICTORY';
+  let result = 'FULL-TIME DRAW';
+  if (m.score.home > m.score.away) result = 'SOLARIS FC VICTORY';
+  else if (m.score.away > m.score.home) result = 'VANGUARD SC VICTORY';
 
-  label(g, '90:00 FULL TIME  •  MATCH REPORT', cx, y + 32, 'bold 13px ' + UI_FONT, '#7dffb2', 'center');
-  label(g, winner, cx, y + 66, 'bold 30px ' + UI_FONT, '#ffffff', 'center');
+  text(ctx, '90:00 FULL TIME  •  MATCH REPORT', cx, y + 32, 'bold 13px ' + FONT, '#7dffb2', 'center');
+  text(ctx, result, cx, y + 66, 'bold 30px ' + FONT, '#ffffff', 'center');
 
-  label(g, 'SOLARIS FC', cx - 58, y + 114, 'bold 24px ' + UI_FONT, CLUBS.home.primary, 'right');
-  label(g, 'VANGUARD SC', cx + 58, y + 114, 'bold 24px ' + UI_FONT, CLUBS.away.primary, 'left');
-  label(g, match.score.home + ' - ' + match.score.away, cx, y + 115, 'bold 36px ' + UI_FONT, '#ffe56b', 'center');
+  text(ctx, 'SOLARIS FC', cx - 58, y + 114, 'bold 24px ' + FONT, CLUBS.home.primary, 'right');
+  text(ctx, 'VANGUARD SC', cx + 58, y + 114, 'bold 24px ' + FONT, CLUBS.away.primary, 'left');
+  text(ctx, m.score.home + ' - ' + m.score.away, cx, y + 115, 'bold 36px ' + FONT, '#ffe56b', 'center');
 
-  const homePoss = homePossessionPercent(match);
-  const passPct = (done, total) => (total > 0 ? Math.round((done / total) * 100) : 0);
-  const homePassPct = passPct(match.stats.passesCompleted.home, match.stats.passes.home);
-  const awayPassPct = passPct(match.stats.passesCompleted.away, match.stats.passes.away);
+  const poss = homePossessionPercent(m);
+  const pct = (done, total) => {
+    if (total > 0) return Math.round((done / total) * 100);
+    return 0;
+  };
+  const homePct = pct(m.stats.passesCompleted.home, m.stats.passes.home);
+  const awayPct = pct(m.stats.passesCompleted.away, m.stats.passes.away);
 
-  const rows = [
-    ['POSSESSION', homePoss + '%', (100 - homePoss) + '%'],
-    ['SHOTS (ON TARGET)', match.stats.shots.home + ' (' + match.stats.onTarget.home + ')', match.stats.shots.away + ' (' + match.stats.onTarget.away + ')'],
-    ['PASS ACCURACY', homePassPct + '%', awayPassPct + '%'],
+  const lines = [
+    ['POSSESSION', poss + '%', (100 - poss) + '%'],
+    ['SHOTS (ON TARGET)', m.stats.shots.home + ' (' + m.stats.onTarget.home + ')', m.stats.shots.away + ' (' + m.stats.onTarget.away + ')'],
+    ['PASS ACCURACY', homePct + '%', awayPct + '%'],
   ];
 
-  rows.forEach(([name, homeVal, awayVal], i) => {
+  for (let i = 0; i < lines.length; i++) {
+    const [name, homeVal, awayVal] = lines[i];
     const ry = y + 162 + i * 36;
-    g.fillStyle = 'rgba(255,255,255,0.06)';
-    g.fillRect(x + 36, ry - 14, w - 72, 28);
-    label(g, name, cx, ry, 'bold 12px ' + UI_FONT, '#9fc0dd', 'center');
-    label(g, homeVal, x + 54, ry, 'bold 14px ' + UI_FONT, '#ffffff');
-    label(g, awayVal, x + w - 54, ry, 'bold 14px ' + UI_FONT, '#ffffff', 'right');
-  });
+    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+    ctx.fillRect(x + 36, ry - 14, pw - 72, 28);
+    text(ctx, name, cx, ry, 'bold 12px ' + FONT, '#9fc0dd', 'center');
+    text(ctx, homeVal, x + 54, ry, 'bold 14px ' + FONT, '#ffffff');
+    text(ctx, awayVal, x + pw - 54, ry, 'bold 14px ' + FONT, '#ffffff', 'right');
+  }
 
-  panel(g, cx - 122, y + h - 54, 244, 38, 8, '#1f9d5a');
-  label(g, 'CLICK OR PRESS R TO PLAY AGAIN', cx, y + h - 35, 'bold 15px ' + UI_FONT, '#ffffff', 'center');
+  panel(ctx, cx - 122, y + ph - 54, 244, 38, 8, '#1f9d5a');
+  text(ctx, 'CLICK OR PRESS R TO PLAY AGAIN', cx, y + ph - 35, 'bold 15px ' + FONT, '#ffffff', 'center');
 }

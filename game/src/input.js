@@ -1,15 +1,15 @@
-// Every control in one place: keyboard plus mouse, the shot-charge timing,
-// and the per-frame action packet the match engine reads. Nothing in here
-// touches the simulation — keys and clicks only raise flags the engine
-// consumes on the next step.
+// All controls in one place: keyboard plus mouse, the shot-charge timing,
+// and the per-frame action packet the match engine reads. Nothing here
+// touches the simulation itself — keys and clicks only raise flags that
+// the engine consumes on the next step.
 
 import { STAGE_HEIGHT, STAGE_WIDTH } from './config.js';
 
 // Keys that would scroll the page or move focus if the browser got them.
-const BROWSER_STEALERS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab']);
+const BLOCKED_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab']);
 
 // One-press keys: code -> the queue flag they raise.
-const PRESS_MAP = {
+const PRESS_ACTIONS = {
   KeyJ: 'pass',
   KeyX: 'pass',
   KeyK: 'lob',
@@ -23,7 +23,7 @@ const PRESS_MAP = {
 };
 
 // Movement keys in scan order: [code, dx, dy].
-const MOVE_TABLE = [
+const MOVE_CODES = [
   ['KeyA', -1, 0],
   ['ArrowLeft', -1, 0],
   ['KeyD', 1, 0],
@@ -34,7 +34,7 @@ const MOVE_TABLE = [
   ['ArrowDown', 0, 1],
 ];
 
-function freshPending() {
+function newQueue() {
   return {
     shotRelease: null,
     pass: false,
@@ -47,8 +47,8 @@ function freshPending() {
 }
 
 export function createInputController(canvas, onUserGesture) {
-  const held = new Set();
-  const cursor = {
+  const down = new Set();
+  const mouse = {
     x: STAGE_WIDTH * 0.65,
     y: STAGE_HEIGHT * 0.5,
     active: false,
@@ -58,137 +58,146 @@ export function createInputController(canvas, onUserGesture) {
   // Charge state, plus the one-shot queue drained once per frame.
   let winding = false;
   let power = 0;
-  let queue = freshPending();
+  let todo = newQueue();
 
-  function toStageCoords(event) {
-    const box = canvas.getBoundingClientRect();
-    const scaleX = STAGE_WIDTH / Math.max(1, box.width);
-    const scaleY = STAGE_HEIGHT / Math.max(1, box.height);
-    return {
-      x: (event.clientX - box.left) * scaleX,
-      y: (event.clientY - box.top) * scaleY,
-    };
+  function toStage(event) {
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(1, rect.width);
+    const h = Math.max(1, rect.height);
+    const x = (event.clientX - rect.left) * (STAGE_WIDTH / w);
+    const y = (event.clientY - rect.top) * (STAGE_HEIGHT / h);
+    return { x, y };
   }
 
-  function noteGesture() {
+  function poke() {
     if (typeof onUserGesture === 'function') onUserGesture();
   }
 
-  function armShot(floor) {
+  function beginCharge(floor) {
     winding = true;
-    power = Math.max(power, floor);
+    if (power < floor) power = floor;
   }
 
-  function releaseShot(minimum) {
-    queue.shotRelease = Math.max(minimum, Math.min(1, power));
+  function fireCharge(minimum) {
+    let released = power;
+    if (released < minimum) released = minimum;
+    if (released > 1) released = 1;
+    todo.shotRelease = released;
     winding = false;
     power = 0;
   }
 
-  function handleKeyDown(event) {
-    const code = event.code;
-    if (BROWSER_STEALERS.has(code)) event.preventDefault();
-    noteGesture();
-    if (held.has(code)) return;
-    held.add(code);
-    if (code === 'Space') armShot(0.16);
-    const flag = PRESS_MAP[code];
-    if (flag !== undefined) queue[flag] = true;
+  function pressKey(event) {
+    const key = event.code;
+    if (BLOCKED_KEYS.has(key)) event.preventDefault();
+    poke();
+    if (down.has(key)) return;
+    down.add(key);
+    if (key === 'Space') beginCharge(0.16);
+    const raised = PRESS_ACTIONS[key];
+    if (raised !== undefined) todo[raised] = true;
   }
 
-  function handleKeyUp(event) {
-    if (event.code === 'Space' && winding) releaseShot(0.24);
-    held.delete(event.code);
+  function releaseKey(event) {
+    if (event.code === 'Space' && winding) fireCharge(0.24);
+    down.delete(event.code);
   }
 
-  function handlePointerMove(event) {
-    const pt = toStageCoords(event);
-    cursor.x = pt.x;
-    cursor.y = pt.y;
-    cursor.active = true;
+  function movePointer(event) {
+    const p = toStage(event);
+    mouse.x = p.x;
+    mouse.y = p.y;
+    mouse.active = true;
   }
 
-  function handlePointerDown(event) {
-    noteGesture();
-    const pt = toStageCoords(event);
-    cursor.x = pt.x;
-    cursor.y = pt.y;
-    cursor.active = true;
+  function downPointer(event) {
+    poke();
+    const p = toStage(event);
+    mouse.x = p.x;
+    mouse.y = p.y;
+    mouse.active = true;
     if (event.button === 0) {
-      cursor.leftDown = true;
+      mouse.leftDown = true;
       winding = true;
       power = 0.18;
-      queue.startOrRestart = true;
+      todo.startOrRestart = true;
     } else if (event.button === 2) {
-      queue.pass = true;
+      todo.pass = true;
     }
   }
 
-  function handlePointerUp(event) {
+  function upPointer(event) {
     if (event.button !== 0 || !winding) return;
-    cursor.leftDown = false;
-    releaseShot(0.26);
+    mouse.leftDown = false;
+    fireCharge(0.26);
   }
 
   // Losing focus mid-charge (alt-tab, a click outside) drops every held key
   // and cancels the shot, or the player would run on by itself.
-  function handleWindowBlur() {
-    held.clear();
+  function blurWindow() {
+    down.clear();
     winding = false;
     power = 0;
-    cursor.leftDown = false;
+    mouse.leftDown = false;
   }
 
-  function blockContextMenu(event) {
+  function stopMenu(event) {
     event.preventDefault();
   }
 
-  window.addEventListener('keydown', handleKeyDown);
-  window.addEventListener('keyup', handleKeyUp);
-  window.addEventListener('blur', handleWindowBlur);
-  canvas.addEventListener('pointermove', handlePointerMove);
-  canvas.addEventListener('pointerdown', handlePointerDown);
-  window.addEventListener('pointerup', handlePointerUp);
-  canvas.addEventListener('contextmenu', blockContextMenu);
+  window.addEventListener('keydown', pressKey);
+  window.addEventListener('keyup', releaseKey);
+  window.addEventListener('blur', blurWindow);
+  canvas.addEventListener('pointermove', movePointer);
+  canvas.addEventListener('pointerdown', downPointer);
+  window.addEventListener('pointerup', upPointer);
+  canvas.addEventListener('contextmenu', stopMenu);
 
   function update(dt) {
-    if (winding) power = Math.min(1, power + dt * 1.45);
+    if (winding) {
+      power += dt * 1.45;
+      if (power > 1) power = 1;
+    }
   }
 
-  function movementVector() {
-    let mx = 0;
-    let my = 0;
-    for (let i = 0; i < MOVE_TABLE.length; i++) {
-      const [code, dx, dy] = MOVE_TABLE[i];
-      if (!held.has(code)) continue;
-      mx += dx;
-      my += dy;
+  function moveVec() {
+    let x = 0;
+    let y = 0;
+    for (const [code, dx, dy] of MOVE_CODES) {
+      if (!down.has(code)) continue;
+      x += dx;
+      y += dy;
     }
-    const len = Math.hypot(mx, my);
-    if (len === 0) return { x: 0, y: 0 };
-    return { x: mx / len, y: my / len };
+    const n = Math.hypot(x, y);
+    if (n === 0) return { x: 0, y: 0 };
+    return { x: x / n, y: y / n };
   }
 
   // One-shot actions are drained here so a single press never fires twice.
-  function consumeFrameActions() {
-    const packet = {
-      move: movementVector(),
-      sprint: held.has('ShiftLeft') || held.has('ShiftRight'),
-      pressHold: held.has('KeyE') || held.has('KeyP'),
-      shotRelease: queue.shotRelease,
+  function takeFrame() {
+    const frame = {
+      move: moveVec(),
+      sprint: down.has('ShiftLeft') || down.has('ShiftRight'),
+      pressHold: down.has('KeyE') || down.has('KeyP'),
+      shotRelease: todo.shotRelease,
       shotCharging: winding,
       shotCharge: power,
-      pass: queue.pass,
-      lob: queue.lob,
-      switchPlayer: queue.switchPlayer,
-      cycleTactic: queue.cycleTactic,
-      startOrRestart: queue.startOrRestart,
-      toggleMute: queue.toggleMute,
-      pointer: { x: cursor.x, y: cursor.y, active: cursor.active, leftDown: cursor.leftDown },
+      pass: todo.pass,
+      lob: todo.lob,
+      switchPlayer: todo.switchPlayer,
+      cycleTactic: todo.cycleTactic,
+      startOrRestart: todo.startOrRestart,
+      toggleMute: todo.toggleMute,
+      pointer: {
+        x: mouse.x,
+        y: mouse.y,
+        active: mouse.active,
+        leftDown: mouse.leftDown,
+      },
     };
-    queue = freshPending();
-    return packet;
+    todo = newQueue();
+    return frame;
   }
 
-  return { update, consumeFrameActions };
+  return { update, consumeFrameActions: takeFrame };
 }

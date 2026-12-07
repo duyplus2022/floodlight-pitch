@@ -10,45 +10,46 @@ import { newMatchState, advanceMatch } from './match-engine.js';
 import { applyShotScenario } from './shots.js';
 import { renderStadiumScene } from './stadium-render.js';
 
-function grabCanvas() {
-  const surface = document.getElementById('pitch-canvas');
-  if (!surface) return null;
-  const g = surface.getContext('2d');
-  if (!g) return null;
-  surface.width = STAGE_WIDTH;
-  surface.height = STAGE_HEIGHT;
-  return { surface, g };
+function setupCanvas() {
+  const canvas = document.getElementById('pitch-canvas');
+  if (!canvas) return null;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  canvas.width = STAGE_WIDTH;
+  canvas.height = STAGE_HEIGHT;
+  return { canvas, ctx };
 }
 
 // Screenshot mode: one deterministic render through the live engine, then stop.
-function renderOneShotFrame(g, match, shot) {
-  const animTime = applyShotScenario(match, shot);
-  renderStadiumScene(g, match, animTime);
-  renderHudOverlay(g, match);
+function renderShotFrame(ctx, m, shotName) {
+  const clock = applyShotScenario(m, shotName);
+  renderStadiumScene(ctx, m, clock);
+  renderHudOverlay(ctx, m);
   window.__FLOODLIGHT_SHOT_READY = true;
 }
 
-function runLiveLoop(g, match, pad, sound) {
-  let previous = performance.now();
-  let leftover = 0;
-  let animTime = 0;
-  const step = MATCH.fixedDt;
+function startLiveLoop(ctx, m, controls, audio) {
+  let last = performance.now();
+  let acc = 0;
+  let clock = 0;
+  const dt = MATCH.fixedDt;
 
   function frame(now) {
-    const elapsed = Math.min(0.05, Math.max(0, (now - previous) / 1000));
-    previous = now;
-    leftover += elapsed;
-    animTime += elapsed;
+    const gap = Math.min(0.05, Math.max(0, (now - last) / 1000));
+    last = now;
+    acc += gap;
+    clock += gap;
 
     // Fixed 60 Hz simulation steps, decoupled from the display rate.
-    for (; leftover >= step; leftover -= step) {
-      pad.update(step);
-      const actions = pad.consumeFrameActions();
-      advanceMatch(match, actions, step, sound);
+    while (acc >= dt) {
+      acc -= dt;
+      controls.update(dt);
+      const actions = controls.consumeFrameActions();
+      advanceMatch(m, actions, dt, audio);
     }
 
-    renderStadiumScene(g, match, animTime);
-    renderHudOverlay(g, match);
+    renderStadiumScene(ctx, m, clock);
+    renderHudOverlay(ctx, m);
     requestAnimationFrame(frame);
   }
 
@@ -56,23 +57,23 @@ function runLiveLoop(g, match, pad, sound) {
 }
 
 export function bootstrapMatch() {
-  const found = grabCanvas();
-  if (!found) return;
-  const { surface, g } = found;
+  const got = setupCanvas();
+  if (!got) return;
+  const { canvas, ctx } = got;
 
-  const query = new URLSearchParams(window.location.search);
-  const seed = query.get('seed') ?? '17';
-  const shot = query.get('shot');
+  const params = new URLSearchParams(window.location.search);
+  const seedText = params.get('seed') ?? '17';
+  const shotName = params.get('shot');
 
-  const sound = createStadiumAudio();
-  const match = newMatchState(seed);
-  const pad = createInputController(surface, () => sound.unlock());
+  const audio = createStadiumAudio();
+  const m = newMatchState(seedText);
+  const controls = createInputController(canvas, () => audio.unlock());
 
-  if (shot) {
-    renderOneShotFrame(g, match, shot);
+  if (shotName) {
+    renderShotFrame(ctx, m, shotName);
     return;
   }
-  runLiveLoop(g, match, pad, sound);
+  startLiveLoop(ctx, m, controls, audio);
 }
 
 bootstrapMatch();

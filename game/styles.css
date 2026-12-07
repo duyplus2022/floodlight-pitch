@@ -1,12 +1,44 @@
 /* Floodlight Pitch — page chrome: a dark night backdrop with the canvas
    centred at 16:9, scaling to fit any window. */
 
-* { box-sizing: border-box; margin: 0; padding: 0; }
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
 
-html, body { width: 100%; height: 100%; overflow: hidden; background: #070d14; font-family: "Trebuchet MS", "Segoe UI", system-ui, sans-serif; user-select: none; -webkit-user-select: none; }
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #070d14;
+  font-family: "Trebuchet MS", "Segoe UI", system-ui, sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+}
 
-#stage { display: flex; align-items: center; justify-content: center; width: 100vw; height: 100vh; background: radial-gradient(circle at 50% 42%, #132436 0%, #060b12 100%); }
+#stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100vw;
+  height: 100vh;
+  background: radial-gradient(circle at 50% 42%, #132436 0%, #060b12 100%);
+}
 
-#pitch-canvas { display: block; width: min(100vw, calc(100vh * 16 / 9)); height: min(100vh, calc(100vw * 9 / 16)); max-width: 1280px; max-height: 720px; border-radius: 4px; box-shadow: 0 22px 64px rgba(0, 0, 0, 0.72); cursor: crosshair; }
+#pitch-canvas {
+  display: block;
+  width: min(100vw, calc(100vh * 16 / 9));
+  height: min(100vh, calc(100vw * 9 / 16));
+  max-width: 1280px;
+  max-height: 720px;
+  border-radius: 4px;
+  box-shadow: 0 22px 64px rgba(0, 0, 0, 0.72);
+  cursor: crosshair;
+}
 
-#pitch-canvas:focus-visible { outline: 2px solid #f6c343; outline-offset: 4px; }
+#pitch-canvas:focus-visible {
+  outline: 2px solid #f6c343;
+  outline-offset: 4px;
+}
