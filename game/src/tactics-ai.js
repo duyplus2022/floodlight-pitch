@@ -1,220 +1,249 @@
-// Tactical AI: which teammate a pass should find, where each player should be
-// standing for the current tactic, when the keeper dives, and how outfield
-// players attack, press, and support. All decisions read the live match state.
+// Tactical AI: which team-mate a pass should find, where each athlete ought
+// to be standing for the current shape, when the keeper dives, and how the
+// outfielders attack, press and support. Every decision reads the live
+// match match and nothing else.
 
-import { PHYSICS, PITCH, TACTICS } from './config.js';
+import { BODY, FIELD, FORMATIONS } from './config.js';
 
-// Score every teammate as a pass target: alignment with the aim direction,
-// how open the lane is, ideal distance, and a forward bonus.
-export function findBestPassTarget(passer, teammates, opponents, aimX, aimY) {
+function clampRange(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+// Grade every team-mate as a pass target: how well they line up with the aim
+// direction, how open the lane is, how close the distance is to ideal, and
+// a small bonus for moving the ball forward.
+export function pickPassReceiver(passer, mates, rivals, aimX, aimY) {
   const aimLen = Math.hypot(aimX, aimY);
   const ax = aimLen > 0.05 ? aimX / aimLen : Math.cos(passer.facing);
   const ay = aimLen > 0.05 ? aimY / aimLen : Math.sin(passer.facing);
 
-  let best = null;
-  let bestScore = -Infinity;
-  for (const mate of teammates) {
+  let choice = null;
+  let topScore = -Infinity;
+  for (let m = 0; m < mates.length; m++) {
+    const mate = mates[m];
     if (mate.id === passer.id) continue;
     const dx = mate.x - passer.x;
     const dy = mate.y - passer.y;
     const dist = Math.hypot(dx, dy);
     if (dist < 42 || dist > 620) continue;
 
-    const align = (dx * ax + dy * ay) / dist;
-    if (align < 0.08) continue;
+    const alignment = (dx * ax + dy * ay) / dist;
+    if (alignment < 0.08) continue;
 
-    // An opponent standing in the lane docks the score.
-    let laneClearance = 1.0;
-    for (const opp of opponents) {
-      const ox = opp.x - passer.x;
-      const oy = opp.y - passer.y;
-      const proj = (ox * dx + oy * dy) / (dist * dist);
-      if (proj > 0.08 && proj < 0.94) {
-        const perp = Math.abs(ox * dy - oy * dx) / dist;
-        if (perp < 28) laneClearance -= 0.45;
-      }
+    // A rival standing in the lane docks the score.
+    let laneOpen = 1.0;
+    for (let r = 0; r < rivals.length; r++) {
+      const rival = rivals[r];
+      const ox = rival.x - passer.x;
+      const oy = rival.y - passer.y;
+      const along = (ox * dx + oy * dy) / (dist * dist);
+      if (along <= 0.08 || along >= 0.94) continue;
+      const across = Math.abs(ox * dy - oy * dx) / dist;
+      if (across < 28) laneOpen -= 0.45;
     }
 
-    const forwardBonus = passer.team === 'home' ? (dx > 0 ? 0.25 : -0.1) : (dx < 0 ? 0.25 : -0.1);
-    const distScore = 1 - Math.abs(dist - 230) / 520;
-    const score = align * 2.1 + laneClearance * 1.1 + distScore * 0.65 + forwardBonus;
-    if (score > bestScore) {
-      bestScore = score;
+    const forward = passer.team === 'home' ? dx : -dx;
+    const forwardBonus = forward > 0 ? 0.25 : -0.1;
+    const rangeScore = 1 - Math.abs(dist - 230) / 520;
+    const score = alignment * 2.1 + laneOpen * 1.1 + rangeScore * 0.65 + forwardBonus;
+    if (score > topScore) {
+      topScore = score;
+      choice = mate;
+    }
+  }
+  return choice;
+}
+
+// Where a athlete should be standing right now, given the shape, the ball,
+// and whether their side has it. Keepers shuffle along their line with the
+// ball instead of holding a fixed spot.
+export function shapeAnchor(athlete, match) {
+  const shape = FORMATIONS[match.tacticIndex] ?? FORMATIONS[0];
+  const isHome = athlete.team === 'home';
+  const dir = isHome ? 1 : -1;
+  const ballNX = (match.ball.x - FIELD.left) / FIELD.width;
+  const ballNY = (match.ball.y - FIELD.top) / FIELD.height;
+  const ownBall = match.possessionTeam === athlete.team;
+
+  if (athlete.role === 'GK') {
+    const lineX = isHome ? FIELD.left + 32 : FIELD.right - 32;
+    const trackY = clampRange(
+      FIELD.centerY + (match.ball.y - FIELD.centerY) * 0.48,
+      FIELD.centerY - FIELD.goalHalfH + 14,
+      FIELD.centerY + FIELD.goalHalfH - 14,
+    );
+    const homeEnd = isHome ? 0 : 1;
+    const advance = clampRange((1 - Math.abs(ballNX - homeEnd) * 2.2) * 26, 0, 26);
+    return { x: lineX + dir * advance, y: trackY };
+  }
+
+  let wantNX = athlete.homeX;
+  let wantNY = athlete.homeY;
+
+  if (ownBall) {
+    // Push up and spread into passing triangles away from the carrier.
+    const push = (isHome ? shape.supportPush : 1.04) * 0.17;
+    wantNX = clampRange(athlete.homeX + dir * push + (ballNX - 0.5) * 0.28, 0.14, 0.89);
+    const laneShift = athlete.role === 'WING' ? -0.06 : athlete.role === 'MID' ? 0.06 : 0;
+    wantNY = clampRange(athlete.homeY + (ballNY - 0.5) * 0.22 + laneShift, 0.12, 0.88);
+  } else {
+    // Drop into a compact defensive shape, shifted toward the ball. A high
+    // press stretches the shape toward the ball; a counter shape stays
+    // narrow and sits off.
+    const pressBias = isHome ? shape.pressLine : 0.54;
+    const shift = ((ballNX - 0.5) * 0.42 + (isHome ? (pressBias - 0.5) * 0.16 : 0)) * shape.compact;
+    wantNX = clampRange(athlete.homeX + shift, 0.12, 0.88);
+    wantNY = clampRange(athlete.homeY * 0.72 + ballNY * 0.28, 0.12, 0.88);
+  }
+
+  return {
+    x: FIELD.left + wantNX * FIELD.width,
+    y: FIELD.top + wantNY * FIELD.height,
+  };
+}
+
+function driftToward(fromX, fromY, toX, toY, sprint, deadZone) {
+  const dx = toX - fromX;
+  const dy = toY - fromY;
+  const dist = Math.hypot(dx, dy);
+  const zone = deadZone === undefined ? 4 : deadZone;
+  if (dist <= zone) return { moveX: 0, moveY: 0, sprint: false };
+  return { moveX: dx / dist, moveY: dy / dist, sprint };
+}
+
+function idleIntent() {
+  return { moveX: 0, moveY: 0, sprint: false };
+}
+
+export function runKeeperAi(keeper, match, dt, queued) {
+  const isHome = keeper.team === 'home';
+  const ball = match.ball;
+  const ownLineX = isHome ? FIELD.left : FIELD.right;
+  const distToLine = Math.abs(ball.x - ownLineX);
+  const shotIncoming =
+    ball.ownerId === null &&
+    ((isHome && ball.vx < -140) || (!isHome && ball.vx > 140)) &&
+    distToLine < 360;
+
+  // Keeper with the ball: hold it a beat, then distribute to the openest mate.
+  if (keeper.id === ball.ownerId) {
+    keeper.aiHoldTimer += dt;
+    if (keeper.aiHoldTimer > 0.52) {
+      const mates = match.players.filter((p) => p.team === keeper.team);
+      const rivals = match.players.filter((p) => p.team !== keeper.team);
+      const target = pickPassReceiver(keeper, mates, rivals, isHome ? 1 : -1, 0);
+      queued.push({ type: 'pass', player: keeper, target });
+      keeper.aiHoldTimer = 0;
+    }
+    return idleIntent();
+  }
+
+  // A hard shot is coming in: sprint to the predicted line and dive.
+  if (shotIncoming) {
+    const eta = Math.max(0.05, Math.abs(ownLineX - ball.x) / Math.max(120, Math.abs(ball.vx)));
+    const predictedY = clampRange(
+      ball.y + ball.vy * eta * 0.72,
+      FIELD.centerY - FIELD.goalHalfH + 10,
+      FIELD.centerY + FIELD.goalHalfH - 10,
+    );
+    const dy = predictedY - keeper.y;
+    if (Math.abs(dy) > 18 && distToLine < 165 && keeper.diveTimer <= 0) {
+      keeper.diveTimer = 0.45;
+      keeper.diveDirY = Math.sign(dy);
+    }
+    return driftToward(keeper.x, keeper.y, ownLineX + (isHome ? 26 : -26), predictedY, true);
+  }
+
+  const anchor = shapeAnchor(keeper, match);
+  const gap = Math.hypot(anchor.x - keeper.x, anchor.y - keeper.y);
+  return driftToward(keeper.x, keeper.y, anchor.x, anchor.y, gap > 45, 6);
+}
+
+function closestMateOnBall(mates, ball, excludeId) {
+  let best = null;
+  let bestDist = Infinity;
+  for (const mate of mates) {
+    if (mate.role === 'GK' || mate.id === excludeId) continue;
+    const d = Math.hypot(mate.x - ball.x, mate.y - ball.y);
+    if (d < bestDist) {
+      bestDist = d;
       best = mate;
     }
   }
   return best;
 }
 
-// Where a player should be standing right now, given the tactic, the ball,
-// and whether their team has it. Keepers track the ball along their line.
-export function computeSupportAnchor(player, state) {
-  const tactic = TACTICS[state.tacticIndex] ?? TACTICS[0];
-  const isHome = player.team === 'home';
-  const dir = isHome ? 1 : -1;
-  const ballNormX = (state.ball.x - PITCH.left) / PITCH.width;
-  const ballNormY = (state.ball.y - PITCH.top) / PITCH.height;
-  const teamHasBall = state.possessionTeam === player.team;
-
-  if (player.role === 'GK') {
-    const lineX = isHome ? PITCH.left + 32 : PITCH.right - 32;
-    const desiredY = Math.max(
-      PITCH.centerY - PITCH.goalHalfH + 14,
-      Math.min(PITCH.centerY + PITCH.goalHalfH - 14, PITCH.centerY + (state.ball.y - PITCH.centerY) * 0.48),
-    );
-    const advance = Math.max(0, Math.min(26, (1 - Math.abs(ballNormX - (isHome ? 0 : 1)) * 2.2) * 26));
-    return { x: lineX + dir * advance, y: desiredY };
-  }
-
-  let targetNormX = player.homeX;
-  let targetNormY = player.homeY;
-
-  if (teamHasBall) {
-    // Push up and spread into passing triangles away from the carrier.
-    const push = (isHome ? tactic.supportPush : 1.04) * 0.17;
-    targetNormX = Math.max(0.14, Math.min(0.89, player.homeX + dir * push + (ballNormX - 0.5) * 0.28));
-    const laneOffset = player.role === 'WING' ? -0.06 : player.role === 'MID' ? 0.06 : 0;
-    targetNormY = Math.max(0.12, Math.min(0.88, player.homeY + (ballNormY - 0.5) * 0.22 + laneOffset));
-  } else {
-    // Fall back into a compact defensive shape, shifted toward the ball.
-    // A high press stretches the shape toward the ball; a counter shape
-    // stays narrow and drops off.
-    const pressBias = isHome ? tactic.pressLine : 0.54;
-    const shift = ((ballNormX - 0.5) * 0.42 + (isHome ? (pressBias - 0.5) * 0.16 : 0)) * tactic.compact;
-    targetNormX = Math.max(0.12, Math.min(0.88, player.homeX + shift));
-    targetNormY = Math.max(0.12, Math.min(0.88, player.homeY * 0.72 + ballNormY * 0.28));
-  }
-
-  return {
-    x: PITCH.left + targetNormX * PITCH.width,
-    y: PITCH.top + targetNormY * PITCH.height,
-  };
-}
-
-function moveToward(fromX, fromY, toX, toY, sprint, minDist = 4) {
-  const dx = toX - fromX;
-  const dy = toY - fromY;
-  const dist = Math.hypot(dx, dy);
-  if (dist <= minDist) return { moveX: 0, moveY: 0, sprint: false };
-  return { moveX: dx / dist, moveY: dy / dist, sprint };
-}
-
-export function updateGoalkeeperAi(gk, state, dt, actionsOut) {
-  const isHome = gk.team === 'home';
-  const ball = state.ball;
-  const ownGoalX = isHome ? PITCH.left : PITCH.right;
-  const distToOwnGoal = Math.abs(ball.x - ownGoalX);
-  const incomingShot =
-    ball.ownerId === null &&
-    ((isHome && ball.vx < -140) || (!isHome && ball.vx > 140)) &&
-    distToOwnGoal < 360;
-
-  // Keeper with the ball: distribute to the best open teammate.
-  if (gk.id === ball.ownerId) {
-    gk.aiHoldTimer += dt;
-    if (gk.aiHoldTimer > 0.52) {
-      const teammates = state.players.filter((p) => p.team === gk.team);
-      const opponents = state.players.filter((p) => p.team !== gk.team);
-      const target = findBestPassTarget(gk, teammates, opponents, isHome ? 1 : -1, 0);
-      actionsOut.push({ type: 'pass', player: gk, target });
-      gk.aiHoldTimer = 0;
-    }
-    return { moveX: 0, moveY: 0, sprint: false };
-  }
-
-  // A hard shot is coming: sprint to the predicted line and dive.
-  if (incomingShot) {
-    const timeToLine = Math.max(0.05, Math.abs(ownGoalX - ball.x) / Math.max(120, Math.abs(ball.vx)));
-    const predictedY = Math.max(
-      PITCH.centerY - PITCH.goalHalfH + 10,
-      Math.min(PITCH.centerY + PITCH.goalHalfH - 10, ball.y + ball.vy * timeToLine * 0.72),
-    );
-    const dy = predictedY - gk.y;
-    if (Math.abs(dy) > 18 && distToOwnGoal < 165 && gk.diveTimer <= 0) {
-      gk.diveTimer = 0.45;
-      gk.diveDirY = Math.sign(dy);
-    }
-    return moveToward(gk.x, gk.y, ownGoalX + (isHome ? 26 : -26), predictedY, true);
-  }
-
-  const anchor = computeSupportAnchor(gk, state);
-  return moveToward(gk.x, gk.y, anchor.x, anchor.y, Math.hypot(anchor.x - gk.x, anchor.y - gk.y) > 45, 6);
-}
-
-export function updateOutfieldAi(player, state, dt, actionsOut, rng) {
-  const ball = state.ball;
-  const isHome = player.team === 'home';
-  const attackGoalX = isHome ? PITCH.right : PITCH.left;
-  const teammates = state.players.filter((p) => p.team === player.team);
-  const opponents = state.players.filter((p) => p.team !== player.team);
+export function runOutfieldAi(athlete, match, dt, queued, rng) {
+  const ball = match.ball;
+  const isHome = athlete.team === 'home';
+  const targetLineX = isHome ? FIELD.right : FIELD.left;
+  const mates = match.players.filter((p) => p.team === athlete.team);
+  const rivals = match.players.filter((p) => p.team !== athlete.team);
 
   // Ball at feet: dribble into space, pass under pressure, shoot in range.
-  if (ball.ownerId === player.id) {
-    player.aiHoldTimer += dt;
-    const distToGoal = Math.hypot(attackGoalX - player.x, PITCH.centerY - player.y);
+  if (ball.ownerId === athlete.id) {
+    athlete.aiHoldTimer += dt;
+    const distToGoal = Math.hypot(targetLineX - athlete.x, FIELD.centerY - athlete.y);
 
-    if (distToGoal < 285 && player.aiHoldTimer > 0.34) {
-      const aimOffsetY = (rng() - 0.5) * (PITCH.goalHalfH * 1.32);
-      actionsOut.push({
+    if (distToGoal < 285 && athlete.aiHoldTimer > 0.34) {
+      const aimSpread = (rng() - 0.5) * (FIELD.goalHalfH * 1.32);
+      queued.push({
         type: 'shot',
-        player,
-        targetX: attackGoalX,
-        targetY: PITCH.centerY + aimOffsetY,
+        player: athlete,
+        targetX: targetLineX,
+        targetY: FIELD.centerY + aimSpread,
         power: 0.58 + rng() * 0.34,
       });
-      player.aiHoldTimer = 0;
-      return { moveX: 0, moveY: 0, sprint: false };
+      athlete.aiHoldTimer = 0;
+      return idleIntent();
     }
 
-    let nearestOppDist = Infinity;
-    for (const opp of opponents) {
-      const d = Math.hypot(opp.x - player.x, opp.y - player.y);
-      if (d < nearestOppDist) nearestOppDist = d;
+    let closestRival = Infinity;
+    for (const rival of rivals) {
+      const d = Math.hypot(rival.x - athlete.x, rival.y - athlete.y);
+      if (d < closestRival) closestRival = d;
     }
 
-    if ((nearestOppDist < 72 && player.aiHoldTimer > 0.32) || player.aiHoldTimer > 1.25) {
+    if ((closestRival < 72 && athlete.aiHoldTimer > 0.32) || athlete.aiHoldTimer > 1.25) {
       const forwardX = isHome ? 1 : -1;
-      const target = findBestPassTarget(player, teammates, opponents, forwardX, (PITCH.centerY - player.y) * 0.003);
-      if (target) {
-        actionsOut.push({ type: 'pass', player, target });
-        player.aiHoldTimer = 0;
-        return { moveX: 0, moveY: 0, sprint: false };
+      const receiver = pickPassReceiver(athlete, mates, rivals, forwardX, (FIELD.centerY - athlete.y) * 0.003);
+      if (receiver) {
+        queued.push({ type: 'pass', player: athlete, target: receiver });
+        athlete.aiHoldTimer = 0;
+        return idleIntent();
       }
     }
 
     // Drive diagonally toward the space in front of goal.
-    const dx = attackGoalX - player.x;
-    const dy = (PITCH.centerY + (player.homeY - 0.5) * 140) - player.y;
+    const dx = targetLineX - athlete.x;
+    const dy = (FIELD.centerY + (athlete.homeY - 0.5) * 140) - athlete.y;
     const len = Math.max(1, Math.hypot(dx, dy));
-    return { moveX: dx / len, moveY: dy / len, sprint: player.stamina > 35 && distToGoal > 180 };
+    return { moveX: dx / len, moveY: dy / len, sprint: athlete.stamina > 35 && distToGoal > 180 };
   }
 
-  // Who on this team should chase the ball? The closest outfield player
-  // (never the user-controlled one), or the press caller's pick.
-  const nearestOnTeam = teammates
-    .filter((p) => p.role !== 'GK' && p.id !== state.controlledId)
-    .sort((a, b) => Math.hypot(a.x - ball.x, a.y - ball.y) - Math.hypot(b.x - ball.x, b.y - ball.y))[0];
+  // Who on this side should chase the ball? The closest outfielder (never
+  // the user-controlled one), or the press caller's pick.
+  const nearestMate = closestMateOnBall(mates, ball, match.controlledId);
 
-  const isTeamPressCaller =
-    isHome && state.teamPressActive && nearestOnTeam && nearestOnTeam.id === player.id;
-  const distToBall = Math.hypot(player.x - ball.x, player.y - ball.y);
-  const shouldChaseBall =
-    isTeamPressCaller ||
-    (!isHome && state.possessionTeam !== 'away' && nearestOnTeam && nearestOnTeam.id === player.id) ||
-    (ball.ownerId === null && nearestOnTeam && nearestOnTeam.id === player.id && distToBall < 190);
+  const isPressCaller = isHome && match.teamPressActive && nearestMate !== null && nearestMate.id === athlete.id;
+  const distToBall = Math.hypot(athlete.x - ball.x, athlete.y - ball.y);
+  const chase =
+    isPressCaller ||
+    (!isHome && match.possessionTeam !== 'away' && nearestMate !== null && nearestMate.id === athlete.id) ||
+    (ball.ownerId === null && nearestMate !== null && nearestMate.id === athlete.id && distToBall < 190);
 
-  if (shouldChaseBall) {
-    const shouldSprint = (isTeamPressCaller || distToBall > 55) && player.stamina > PHYSICS.lowStaminaThreshold;
-    return moveToward(player.x, player.y, ball.x, ball.y, shouldSprint);
+  if (chase) {
+    const hurry = (isPressCaller || distToBall > 55) && athlete.stamina > BODY.lowStaminaThreshold;
+    return driftToward(athlete.x, athlete.y, ball.x, ball.y, hurry);
   }
 
   // Otherwise hold the tactical shape.
-  const anchor = computeSupportAnchor(player, state);
-  const dist = Math.hypot(anchor.x - player.x, anchor.y - player.y);
-  if (dist < 10) return { moveX: 0, moveY: 0, sprint: false };
+  const anchor = shapeAnchor(athlete, match);
+  const dist = Math.hypot(anchor.x - athlete.x, anchor.y - athlete.y);
+  if (dist < 10) return idleIntent();
   return {
-    moveX: (anchor.x - player.x) / dist,
-    moveY: (anchor.y - player.y) / dist,
-    sprint: dist > 135 && player.stamina > 48,
+    moveX: (anchor.x - athlete.x) / dist,
+    moveY: (anchor.y - athlete.y) / dist,
+    sprint: dist > 135 && athlete.stamina > 48,
   };
 }

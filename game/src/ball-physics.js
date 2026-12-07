@@ -1,15 +1,15 @@
-// 2.5D ball physics. The ball lives in (x, y) on the pitch plus a height axis
-// z with vertical velocity vz: passes skim low, lobs arc, charged shots rise
-// and their ground shadow visibly separates as they climb. Posts, crossbar,
-// sidelines and both nets are all handled here; goal detection reports which
-// team scored (or null) for the frame.
+// 2.5D b physics. The b lives in (x, y) on the pitch plus a height
+// axis z with vertical velocity vz: passes skim low, lobs arc, charged shots
+// climb and their ground shadow visibly pulls away as they rise. Posts, the
+// crossbar, the sidelines and both nets are all settled here; a step reports
+// which team scored (or null) for that frame.
 
-import { PHYSICS, PITCH } from './config.js';
+import { BODY, FIELD } from './config.js';
 
-export function createBall() {
+function blankBallState() {
   return {
-    x: PITCH.centerX,
-    y: PITCH.centerY,
+    x: FIELD.centerX,
+    y: FIELD.centerY,
     z: 0,
     vx: 0,
     vy: 0,
@@ -21,201 +21,204 @@ export function createBall() {
     lastTouchPlayerId: null,
     shotType: 'none', // 'none' | 'pass' | 'lob' | 'shot'
     trail: [],
-    // Brief window after a kick during which nobody may catch the ball:
+    // A short window after a kick in which nobody may catch the b:
     // without it, a defender standing at the kicker's feet would swallow a
-    // pass or shot in the same frame, before physics has moved it at all.
+    // pass or a shot in the very same frame, before physics moves it at all.
     noCatch: 0,
   };
 }
 
-export function resetBallAtCenter(ball) {
-  ball.x = PITCH.centerX;
-  ball.y = PITCH.centerY;
-  ball.z = 0;
-  ball.vx = 0;
-  ball.vy = 0;
-  ball.vz = 0;
-  ball.spin = 0;
-  ball.ownerId = null;
-  ball.shotType = 'none';
-  ball.trail = [];
-  ball.noCatch = 0;
+export function newBall() {
+  return blankBallState();
 }
 
-function armBall(ball, kicker, kind, dirX, dirY, speed, vz, spin) {
-  ball.ownerId = null;
-  ball.lastTouchTeam = kicker.team;
-  ball.lastTouchPlayerId = kicker.id;
-  ball.shotType = kind;
-  ball.vx = dirX * speed;
-  ball.vy = dirY * speed;
-  ball.vz = vz;
-  ball.spin = spin;
-  ball.noCatch = 0.15;
+export function placeBallAtCentre(b) {
+  const fresh = blankBallState();
+  fresh.lastTouchTeam = b.lastTouchTeam;
+  fresh.lastTouchPlayerId = b.lastTouchPlayerId;
+  Object.assign(b, fresh);
 }
 
-export function launchPass(ball, kicker, dirX, dirY, speed) {
-  armBall(ball, kicker, 'pass', dirX, dirY, speed, 32, 0);
+// Every kick goes through here: loose b, touch recorded, a 0.15 s
+// no-catch window so the b can actually leave the boot.
+function strikeBall(b, kicker, kind, dirX, dirY, speed, vz, spin) {
+  b.ownerId = null;
+  b.lastTouchTeam = kicker.team;
+  b.lastTouchPlayerId = kicker.id;
+  b.shotType = kind;
+  b.vx = dirX * speed;
+  b.vy = dirY * speed;
+  b.vz = vz;
+  b.spin = spin;
+  b.noCatch = 0.15;
 }
 
-export function launchLob(ball, kicker, dirX, dirY, speed) {
-  armBall(ball, kicker, 'lob', dirX, dirY, speed, 280, 0.35);
+export function kickPass(b, kicker, dirX, dirY, speed) {
+  strikeBall(b, kicker, 'pass', dirX, dirY, speed, 32, 0);
 }
 
-export function launchShot(ball, kicker, dirX, dirY, power, curve = 0) {
+export function kickLob(b, kicker, dirX, dirY, speed) {
+  strikeBall(b, kicker, 'lob', dirX, dirY, speed, 280, 0.35);
+}
+
+export function kickShot(b, kicker, dirX, dirY, power, curve = 0) {
+  // The harder the charge, the higher the b climbs off the boot.
   const speed = 470 + power * 365;
-  // The higher the charge, the higher the ball climbs off the boot.
-  armBall(ball, kicker, 'shot', dirX, dirY, speed, 115 + power * 235, curve);
+  strikeBall(b, kicker, 'shot', dirX, dirY, speed, 115 + power * 235, curve);
 }
 
-export function stepBallPhysics(ball, dt) {
-  const events = { goalScoredBy: null, hitPost: false, bounced: false };
-  const speed2d = Math.hypot(ball.vx, ball.vy);
-  if (ball.noCatch > 0) ball.noCatch = Math.max(0, ball.noCatch - dt);
+function integrateFreeBall(b, step, speed2d, hits) {
+  // A spinning b bends sideways in flight (Magnus curve).
+  if (b.spin !== 0 && speed2d > 40) {
+    const nx = -b.vy / speed2d;
+    const ny = b.vx / speed2d;
+    const bend = b.spin * 110 * step;
+    b.vx += nx * bend;
+    b.vy += ny * bend;
+    b.spin *= Math.pow(0.45, step);
+  }
 
-  if (ball.ownerId === null) {
-    // Magnus curve bends a spinning ball sideways in flight.
-    if (ball.spin !== 0 && speed2d > 40) {
-      const nx = -ball.vy / speed2d;
-      const ny = ball.vx / speed2d;
-      ball.vx += nx * ball.spin * 110 * dt;
-      ball.vy += ny * ball.spin * 110 * dt;
-      ball.spin *= Math.pow(0.45, dt);
-    }
+  b.x += b.vx * step;
+  b.y += b.vy * step;
+  b.z += b.vz * step;
 
-    ball.x += ball.vx * dt;
-    ball.y += ball.vy * dt;
-    ball.z += ball.vz * dt;
-
-    if (ball.z > 0 || ball.vz !== 0) {
-      ball.vz -= PHYSICS.gravity * dt;
-      const airDamp = Math.pow(PHYSICS.airDrag, dt * 60);
-      ball.vx *= airDamp;
-      ball.vy *= airDamp;
-      if (ball.z <= 0) {
-        ball.z = 0;
-        if (Math.abs(ball.vz) > 75) {
-          ball.vz = -ball.vz * PHYSICS.bounceRestitution;
-          events.bounced = true;
-        } else {
-          ball.vz = 0;
-        }
-      }
-    } else {
-      ball.z = 0;
-      const groundDamp = Math.pow(PHYSICS.groundDrag, dt * 60);
-      ball.vx *= groundDamp;
-      ball.vy *= groundDamp;
-      if (speed2d < 9) {
-        ball.vx = 0;
-        ball.vy = 0;
-        ball.shotType = 'none';
+  const airborne = b.z > 0 || b.vz !== 0;
+  if (airborne) {
+    b.vz -= BODY.gravity * step;
+    const damp = Math.pow(BODY.airDrag, step * 60);
+    b.vx *= damp;
+    b.vy *= damp;
+    if (b.z <= 0) {
+      b.z = 0;
+      if (Math.abs(b.vz) > 75) {
+        b.vz = -b.vz * BODY.bounceRestitution;
+        hits.bounced = true;
+      } else {
+        b.vz = 0;
       }
     }
-
-    ball.rot += speed2d * dt * 0.045;
-  }
-
-  // Motion trail: only fast balls and airborne balls leave one.
-  if (speed2d > 145 || ball.z > 5) {
-    ball.trail.push({ x: ball.x, y: ball.y, z: ball.z, type: ball.shotType, alpha: 1 });
-    if (ball.trail.length > 18) ball.trail.shift();
-  }
-  for (let i = ball.trail.length - 1; i >= 0; i--) {
-    ball.trail[i].alpha -= dt * 2.6;
-    if (ball.trail[i].alpha <= 0) ball.trail.splice(i, 1);
-  }
-
-  // Sidelines bounce the ball back in (arcade pace, no throw-ins).
-  const r = PHYSICS.ballRadius;
-  if (ball.y - r < PITCH.top) {
-    ball.y = PITCH.top + r;
-    ball.vy = Math.abs(ball.vy) * 0.72;
-  } else if (ball.y + r > PITCH.bottom) {
-    ball.y = PITCH.bottom - r;
-    ball.vy = -Math.abs(ball.vy) * 0.72;
-  }
-
-  const goalTop = PITCH.centerY - PITCH.goalHalfH;
-  const goalBottom = PITCH.centerY + PITCH.goalHalfH;
-  const inGoalMouthY = ball.y > goalTop + r * 0.45 && ball.y < goalBottom - r * 0.45;
-  const underBar = ball.z <= PITCH.crossbarZ;
-
-  // Four posts: reflect the ball, report the clang.
-  const posts = [
-    { x: PITCH.left, y: goalTop },
-    { x: PITCH.left, y: goalBottom },
-    { x: PITCH.right, y: goalTop },
-    { x: PITCH.right, y: goalBottom },
-  ];
-  for (const post of posts) {
-    const dx = ball.x - post.x;
-    const dy = ball.y - post.y;
-    const dist = Math.hypot(dx, dy);
-    const minDist = r + 5.5;
-    if (dist < minDist && ball.z <= PITCH.crossbarZ + 6 && dist > 0.001) {
-      const nx = dx / dist;
-      const ny = dy / dist;
-      ball.x = post.x + nx * minDist;
-      ball.y = post.y + ny * minDist;
-      const dot = ball.vx * nx + ball.vy * ny;
-      if (dot < 0) {
-        ball.vx = (ball.vx - 2 * dot * nx) * 0.74;
-        ball.vy = (ball.vy - 2 * dot * ny) * 0.74;
-        events.hitPost = true;
-      }
+  } else {
+    b.z = 0;
+    const damp = Math.pow(BODY.groundDrag, step * 60);
+    b.vx *= damp;
+    b.vy *= damp;
+    if (speed2d < 9) {
+      b.vx = 0;
+      b.vy = 0;
+      b.shotType = 'none';
     }
   }
 
-  // Crossbar: a ball arriving right at bar height bounces up off it.
-  const nearGoalLine = Math.abs(ball.x - PITCH.left) < r + 4 || Math.abs(ball.x - PITCH.right) < r + 4;
-  if (nearGoalLine && inGoalMouthY && ball.z > PITCH.crossbarZ - 5 && ball.z < PITCH.crossbarZ + 9) {
-    ball.vx = -ball.vx * 0.6;
-    ball.vz = Math.abs(ball.vz) * 0.55 + 90;
-    events.hitPost = true;
-  }
+  b.rot += speed2d * step * 0.045;
+}
 
-  // Goal lines: inside the mouth and under the bar is a goal; the net then
-  // swallows the ball. Anywhere else the goal line plays like a wall.
-  if (ball.x - r < PITCH.left) {
-    if (inGoalMouthY && underBar) {
-      if (ball.x < PITCH.left - r * 0.35) events.goalScoredBy = 'away';
-      if (ball.x < PITCH.left - PITCH.goalDepth + r) {
-        ball.x = PITCH.left - PITCH.goalDepth + r;
-        ball.vx = Math.abs(ball.vx) * PHYSICS.netDamping;
-        ball.vy *= 0.45;
-      }
-      if (ball.y < goalTop + r) {
-        ball.y = goalTop + r;
-        ball.vy = Math.abs(ball.vy) * 0.35;
-      } else if (ball.y > goalBottom - r) {
-        ball.y = goalBottom - r;
-        ball.vy = -Math.abs(ball.vy) * 0.35;
-      }
-    } else {
-      ball.x = PITCH.left + r;
-      ball.vx = Math.abs(ball.vx) * 0.68;
-    }
-  } else if (ball.x + r > PITCH.right) {
-    if (inGoalMouthY && underBar) {
-      if (ball.x > PITCH.right + r * 0.35) events.goalScoredBy = 'home';
-      if (ball.x > PITCH.right + PITCH.goalDepth - r) {
-        ball.x = PITCH.right + PITCH.goalDepth - r;
-        ball.vx = -Math.abs(ball.vx) * PHYSICS.netDamping;
-        ball.vy *= 0.45;
-      }
-      if (ball.y < goalTop + r) {
-        ball.y = goalTop + r;
-        ball.vy = Math.abs(ball.vy) * 0.35;
-      } else if (ball.y > goalBottom - r) {
-        ball.y = goalBottom - r;
-        ball.vy = -Math.abs(ball.vy) * 0.35;
-      }
-    } else {
-      ball.x = PITCH.right - r;
-      ball.vx = -Math.abs(ball.vx) * 0.68;
-    }
+function updateTrail(b, step, speed2d) {
+  // A motion trail only for fast balls and airborne balls.
+  if (speed2d > 145 || b.z > 5) {
+    b.trail.push({ x: b.x, y: b.y, z: b.z, type: b.shotType, alpha: 1 });
+    if (b.trail.length > 18) b.trail.shift();
   }
+  for (let i = b.trail.length - 1; i >= 0; i--) {
+    b.trail[i].alpha -= step * 2.6;
+    if (b.trail[i].alpha <= 0) b.trail.splice(i, 1);
+  }
+}
 
-  return events;
+function collideSidelines(b) {
+  const r = BODY.ballRadius;
+  if (b.y - r < FIELD.top) {
+    b.y = FIELD.top + r;
+    b.vy = Math.abs(b.vy) * 0.72;
+  } else if (b.y + r > FIELD.bottom) {
+    b.y = FIELD.bottom - r;
+    b.vy = -Math.abs(b.vy) * 0.72;
+  }
+}
+
+function collideOnePost(b, postX, postY, radius, hits) {
+  const dx = b.x - postX;
+  const dy = b.y - postY;
+  const dist = Math.hypot(dx, dy);
+  const minDist = radius + 5.5;
+  if (dist >= minDist || b.z > FIELD.crossbarZ + 6 || dist <= 0.001) return;
+  const nx = dx / dist;
+  const ny = dy / dist;
+  b.x = postX + nx * minDist;
+  b.y = postY + ny * minDist;
+  const into = b.vx * nx + b.vy * ny;
+  if (into >= 0) return;
+  b.vx = (b.vx - 2 * into * nx) * 0.74;
+  b.vy = (b.vy - 2 * into * ny) * 0.74;
+  hits.hitPost = true;
+}
+
+function collideCrossbar(b, goalTop, goalBottom, radius, hits) {
+  const inMouth = b.y > goalTop + radius * 0.45 && b.y < goalBottom - radius * 0.45;
+  const huggingLine = Math.abs(b.x - FIELD.left) < radius + 4 || Math.abs(b.x - FIELD.right) < radius + 4;
+  if (!huggingLine || !inMouth) return;
+  if (b.z <= FIELD.crossbarZ - 5 || b.z >= FIELD.crossbarZ + 9) return;
+  b.vx = -b.vx * 0.6;
+  b.vz = Math.abs(b.vz) * 0.55 + 90;
+  hits.hitPost = true;
+}
+
+// One goal line: inside the mouth and under the bar is a goal and the net
+// swallows the b; anywhere else the line plays like a wall. `scoring`
+// is the team that scores when the b crosses this line.
+function settleGoalLine(b, lineX, isLeft, goalTop, goalBottom, inMouth, underBar, scoring, hits) {
+  const r = BODY.ballRadius;
+  const crossed = isLeft ? b.x - r < lineX : b.x + r > lineX;
+  if (!crossed) return;
+  if (inMouth && underBar) {
+    const pastLine = isLeft
+      ? b.x < lineX - r * 0.35
+      : b.x > lineX + r * 0.35;
+    if (pastLine) hits.goalScoredBy = scoring;
+    const netBack = isLeft ? lineX - FIELD.goalDepth + r : lineX + FIELD.goalDepth - r;
+    if (isLeft ? b.x < netBack : b.x > netBack) {
+      b.x = netBack;
+      b.vx = (isLeft ? Math.abs(b.vx) : -Math.abs(b.vx)) * BODY.netDamping;
+      b.vy *= 0.45;
+    }
+    if (b.y < goalTop + r) {
+      b.y = goalTop + r;
+      b.vy = Math.abs(b.vy) * 0.35;
+    } else if (b.y > goalBottom - r) {
+      b.y = goalBottom - r;
+      b.vy = -Math.abs(b.vy) * 0.35;
+    }
+    return;
+  }
+  b.x = isLeft ? lineX + r : lineX - r;
+  b.vx = (isLeft ? Math.abs(b.vx) : -Math.abs(b.vx)) * 0.68;
+}
+
+export function advanceBall(b, step) {
+  const hits = { goalScoredBy: null, hitPost: false, bounced: false };
+  const speed2d = Math.hypot(b.vx, b.vy);
+  if (b.noCatch > 0) b.noCatch = Math.max(0, b.noCatch - step);
+
+  if (b.ownerId === null) integrateFreeBall(b, step, speed2d, hits);
+  updateTrail(b, step, speed2d);
+  collideSidelines(b);
+
+  const r = BODY.ballRadius;
+  const goalTop = FIELD.centerY - FIELD.goalHalfH;
+  const goalBottom = FIELD.centerY + FIELD.goalHalfH;
+  const inMouth = b.y > goalTop + r * 0.45 && b.y < goalBottom - r * 0.45;
+  const underBar = b.z <= FIELD.crossbarZ;
+
+  // Four posts: reflect the b, report the clang.
+  collideOnePost(b, FIELD.left, goalTop, r, hits);
+  collideOnePost(b, FIELD.left, goalBottom, r, hits);
+  collideOnePost(b, FIELD.right, goalTop, r, hits);
+  collideOnePost(b, FIELD.right, goalBottom, r, hits);
+
+  // Crossbar: a b arriving right at bar height bounces up off it.
+  collideCrossbar(b, goalTop, goalBottom, r, hits);
+
+  settleGoalLine(b, FIELD.left, true, goalTop, goalBottom, inMouth, underBar, 'away', hits);
+  settleGoalLine(b, FIELD.right, false, goalTop, goalBottom, inMouth, underBar, 'home', hits);
+
+  return hits;
 }

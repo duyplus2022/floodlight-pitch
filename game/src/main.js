@@ -1,65 +1,78 @@
-// Floodlight Pitch entry point: canvas setup, fixed-timestep loop, and the
+// Floodlight Pitch entry point: surface setup, a fixed-timestep loop, and the
 // deterministic screenshot path (?shot=cover|pass|goal|fulltime renders one
 // frozen frame through the live engine and flags it ready for capture).
 
 import { createStadiumAudio } from './audio.js';
-import { CANVAS_HEIGHT, CANVAS_WIDTH, MATCH_CONFIG } from './config.js';
+import { STAGE_HEIGHT, STAGE_WIDTH, MATCH } from './config.js';
 import { renderHudOverlay } from './hud-render.js';
 import { createInputController } from './input.js';
-import { createMatchState, stepMatch } from './match-engine.js';
+import { newMatchState, advanceMatch } from './match-engine.js';
 import { applyShotScenario } from './shots.js';
 import { renderStadiumScene } from './stadium-render.js';
 
-export function bootstrapMatch() {
-  const canvas = document.getElementById('pitch-canvas');
-  if (!canvas) return;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
+function grabCanvas() {
+  const surface = document.getElementById('pitch-canvas');
+  if (!surface) return null;
+  const g = surface.getContext('2d');
+  if (!g) return null;
+  surface.width = STAGE_WIDTH;
+  surface.height = STAGE_HEIGHT;
+  return { surface, g };
+}
 
-  canvas.width = CANVAS_WIDTH;
-  canvas.height = CANVAS_HEIGHT;
+// Screenshot mode: one deterministic render through the live engine, then stop.
+function renderOneShotFrame(g, match, shot) {
+  const animTime = applyShotScenario(match, shot);
+  renderStadiumScene(g, match, animTime);
+  renderHudOverlay(g, match);
+  window.__FLOODLIGHT_SHOT_READY = true;
+}
 
-  const params = new URLSearchParams(window.location.search);
-  const seed = params.get('seed') ?? '17';
-  const shot = params.get('shot');
-
-  const audio = createStadiumAudio();
-  const state = createMatchState(seed);
-  const input = createInputController(canvas, () => audio.unlock());
-
-  // Screenshot mode: one deterministic render, then stop.
-  if (shot) {
-    const animTime = applyShotScenario(state, shot);
-    renderStadiumScene(ctx, state, animTime);
-    renderHudOverlay(ctx, state);
-    window.__FLOODLIGHT_SHOT_READY = true;
-    return;
-  }
-
-  let lastTs = performance.now();
-  let accumulator = 0;
+function runLiveLoop(g, match, pad, sound) {
+  let previous = performance.now();
+  let leftover = 0;
   let animTime = 0;
+  const step = MATCH.fixedDt;
 
   function frame(now) {
-    const rawDt = Math.min(0.05, Math.max(0, (now - lastTs) / 1000));
-    lastTs = now;
-    accumulator += rawDt;
-    animTime += rawDt;
+    const elapsed = Math.min(0.05, Math.max(0, (now - previous) / 1000));
+    previous = now;
+    leftover += elapsed;
+    animTime += elapsed;
 
     // Fixed 60 Hz simulation steps, decoupled from the display rate.
-    while (accumulator >= MATCH_CONFIG.fixedDt) {
-      input.update(MATCH_CONFIG.fixedDt);
-      const actions = input.consumeFrameActions();
-      stepMatch(state, actions, MATCH_CONFIG.fixedDt, audio);
-      accumulator -= MATCH_CONFIG.fixedDt;
+    for (; leftover >= step; leftover -= step) {
+      pad.update(step);
+      const actions = pad.consumeFrameActions();
+      advanceMatch(match, actions, step, sound);
     }
 
-    renderStadiumScene(ctx, state, animTime);
-    renderHudOverlay(ctx, state);
+    renderStadiumScene(g, match, animTime);
+    renderHudOverlay(g, match);
     requestAnimationFrame(frame);
   }
 
   requestAnimationFrame(frame);
+}
+
+export function bootstrapMatch() {
+  const found = grabCanvas();
+  if (!found) return;
+  const { surface, g } = found;
+
+  const query = new URLSearchParams(window.location.search);
+  const seed = query.get('seed') ?? '17';
+  const shot = query.get('shot');
+
+  const sound = createStadiumAudio();
+  const match = newMatchState(seed);
+  const pad = createInputController(surface, () => sound.unlock());
+
+  if (shot) {
+    renderOneShotFrame(g, match, shot);
+    return;
+  }
+  runLiveLoop(g, match, pad, sound);
 }
 
 bootstrapMatch();

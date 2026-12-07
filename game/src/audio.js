@@ -1,153 +1,172 @@
-// Procedural Web Audio: no sound files, no network. A looping filtered-noise
-// crowd bed sits under the match; kicks, whistles, post clangs and goal roars
-// are synthesized on the spot. The context only starts after a user gesture.
+// Procedural Web Audio: no sound files, no network. A looped band of
+// filtered noise is the crowd bed underneath the match; kicks, whistles,
+// post clangs and goal roars are all synthesized on the spot. The audio
+// context only wakes up after a user gesture, as browsers require.
+
+const WHISTLE_PLANS = {
+  kickoff: { starts: [0], lastDur: 0.18 },
+  goal: { starts: [0, 0.2], lastDur: 0.18 },
+  fulltime: { starts: [0, 0.24, 0.5], lastDur: 0.42 },
+};
 
 export function createStadiumAudio() {
-  let ctx = null;
+  let engine = null;
   let muted = false;
-  let crowdGain = null;
-  let crowdFilter = null;
+  let bedGain = null;
+  let bedFilter = null;
 
-  function ensureContext() {
+  function wakeContext() {
     if (muted) return null;
-    if (ctx) {
-      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
-      return ctx;
+    if (engine !== null) {
+      if (engine.state === 'suspended') engine.resume().catch(() => {});
+      return engine;
     }
-    const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
-    if (!AudioCtx) return null;
+    const Ctor = globalThis.AudioContext || globalThis.webkitAudioContext;
+    if (Ctor === undefined) return null;
+    let fresh = null;
     try {
-      ctx = new AudioCtx();
-      startCrowdBed(ctx);
-      return ctx;
+      fresh = new Ctor();
     } catch {
       return null;
     }
+    engine = fresh;
+    startCrowdBed(engine);
+    return engine;
   }
 
-  // Brown-ish noise through a bandpass: the room tone of a full stadium.
-  function startCrowdBed(ac) {
-    const length = ac.sampleRate * 2;
-    const buf = ac.createBuffer(1, length, ac.sampleRate);
-    const data = buf.getChannelData(0);
+  // Smoothed noise through a bandpass: the room tone of a full stadium.
+  function startCrowdBed(au) {
+    const samples = au.sampleRate * 2;
+    const buf = au.createBuffer(1, samples, au.sampleRate);
+    const channel = buf.getChannelData(0);
     let smoothed = 0;
-    for (let i = 0; i < length; i++) {
+    for (let i = 0; i < samples; i++) {
       const white = Math.random() * 2 - 1;
       smoothed = (smoothed + 0.03 * white) / 1.03;
-      data[i] = smoothed * 2.4;
+      channel[i] = smoothed * 2.4;
     }
-    const src = ac.createBufferSource();
+    const src = au.createBufferSource();
     src.buffer = buf;
     src.loop = true;
 
-    crowdFilter = ac.createBiquadFilter();
-    crowdFilter.type = 'bandpass';
-    crowdFilter.frequency.value = 540;
-    crowdFilter.Q.value = 0.7;
+    bedFilter = au.createBiquadFilter();
+    bedFilter.type = 'bandpass';
+    bedFilter.frequency.value = 540;
+    bedFilter.Q.value = 0.7;
 
-    crowdGain = ac.createGain();
-    crowdGain.gain.value = 0.025;
+    bedGain = au.createGain();
+    bedGain.gain.value = 0.025;
 
-    src.connect(crowdFilter);
-    crowdFilter.connect(crowdGain);
-    crowdGain.connect(ac.destination);
+    src.connect(bedFilter);
+    bedFilter.connect(bedGain);
+    bedGain.connect(au.destination);
     src.start();
   }
 
-  function playKick(power = 0.65) {
-    const ac = ensureContext();
-    if (!ac) return;
-    const now = ac.currentTime;
-    const osc = ac.createOscillator();
-    const gain = ac.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(140 + power * 60, now);
-    osc.frequency.exponentialRampToValueAtTime(42, now + 0.11);
-    gain.gain.setValueAtTime(0.18 + power * 0.16, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+  // One short tone: an oscillator with a gain envelope that opens and dies.
+  // `spec` carries the shape: type, start/end pitch, delay, length, peak,
+  // and an optional wobble (LFO rate + depth) for the whistle's trill.
+  function tone(au, spec) {
+    const startAt = au.currentTime + (spec.at ?? 0);
+    const osc = au.createOscillator();
+    const gain = au.createGain();
+    osc.type = spec.type ?? 'sine';
+    osc.frequency.setValueAtTime(spec.from, startAt);
+    if (spec.to !== undefined && spec.to !== null) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(1, spec.to), startAt + spec.dur);
+    }
+    if (spec.wobbleHz !== undefined && spec.wobbleHz > 0) {
+      const lfo = au.createOscillator();
+      const depth = au.createGain();
+      lfo.frequency.setValueAtTime(spec.wobbleHz, startAt);
+      depth.gain.setValueAtTime(spec.wobbleAmt ?? 0, startAt);
+      lfo.connect(depth);
+      depth.connect(osc.frequency);
+      lfo.start(startAt);
+      lfo.stop(startAt + spec.dur + 0.02);
+    }
+    gain.gain.setValueAtTime(0.001, startAt);
+    gain.gain.linearRampToValueAtTime(spec.peak, startAt + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.001, startAt + spec.dur);
     osc.connect(gain);
-    gain.connect(ac.destination);
-    osc.start(now);
-    osc.stop(now + 0.14);
+    gain.connect(au.destination);
+    osc.start(startAt);
+    osc.stop(startAt + spec.dur + 0.02);
   }
 
-  function playWhistle(kind = 'kickoff') {
-    const ac = ensureContext();
-    if (!ac) return;
-    const now = ac.currentTime;
-    const bursts = kind === 'fulltime' ? [0, 0.24, 0.5] : kind === 'goal' ? [0, 0.2] : [0];
-    for (const offset of bursts) {
-      const dur = kind === 'fulltime' && offset > 0.4 ? 0.42 : 0.18;
-      const osc = ac.createOscillator();
-      const lfo = ac.createOscillator();
-      const lfoGain = ac.createGain();
-      const gain = ac.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(2860, now + offset);
-      lfo.frequency.setValueAtTime(34, now + offset);
-      lfoGain.gain.setValueAtTime(110, now + offset);
-      lfo.connect(lfoGain);
-      lfoGain.connect(osc.frequency);
-      gain.gain.setValueAtTime(0.001, now + offset);
-      gain.gain.linearRampToValueAtTime(0.085, now + offset + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + offset + dur);
-      osc.connect(gain);
-      gain.connect(ac.destination);
-      osc.start(now + offset);
-      lfo.start(now + offset);
-      osc.stop(now + offset + dur + 0.02);
-      lfo.stop(now + offset + dur + 0.02);
-    }
+  function playKick(power) {
+    const strength = power === undefined ? 0.65 : power;
+    const au = wakeContext();
+    if (au === null) return;
+    tone(au, {
+      type: 'triangle',
+      from: 140 + strength * 60,
+      to: 42,
+      dur: 0.13,
+      peak: 0.18 + strength * 0.16,
+    });
+  }
+
+  function playWhistle(kind) {
+    const which = kind === undefined ? 'kickoff' : kind;
+    const au = wakeContext();
+    if (au === null) return;
+    const plan = WHISTLE_PLANS[which] ?? WHISTLE_PLANS.kickoff;
+    plan.starts.forEach((offset, i) => {
+      const isLast = i === plan.starts.length - 1;
+      tone(au, {
+        from: 2860,
+        at: offset,
+        dur: isLast ? plan.lastDur : 0.18,
+        peak: 0.085,
+        wobbleHz: 34,
+        wobbleAmt: 110,
+      });
+    });
   }
 
   function playPostClang() {
-    const ac = ensureContext();
-    if (!ac) return;
-    const now = ac.currentTime;
-    for (const freq of [620, 1180, 1890]) {
-      const osc = ac.createOscillator();
-      const gain = ac.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now);
-      gain.gain.setValueAtTime(0.08, now);
-      gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.34);
-      osc.connect(gain);
-      gain.connect(ac.destination);
-      osc.start(now);
-      osc.stop(now + 0.36);
+    const au = wakeContext();
+    if (au === null) return;
+    const partials = [620, 1180, 1890];
+    for (let i = 0; i < partials.length; i++) {
+      tone(au, { from: partials[i], dur: 0.34, peak: 0.08 });
     }
   }
 
-  function playCrowdRoar(intensity = 1.0) {
-    const ac = ensureContext();
-    if (!ac || !crowdGain || !crowdFilter) return;
-    const now = ac.currentTime;
-    crowdGain.gain.cancelScheduledValues(now);
-    crowdGain.gain.setValueAtTime(crowdGain.gain.value, now);
-    crowdGain.gain.linearRampToValueAtTime(0.05 + 0.14 * intensity, now + 0.14);
-    crowdGain.gain.exponentialRampToValueAtTime(0.028, now + 2.2);
-    crowdFilter.frequency.cancelScheduledValues(now);
-    crowdFilter.frequency.setValueAtTime(crowdFilter.frequency.value, now);
-    crowdFilter.frequency.linearRampToValueAtTime(1150, now + 0.2);
-    crowdFilter.frequency.exponentialRampToValueAtTime(540, now + 2.1);
+  function playCrowdRoar(intensity) {
+    const strength = intensity === undefined ? 1.0 : intensity;
+    const au = wakeContext();
+    if (au === null || bedGain === null || bedFilter === null) return;
+    const now = au.currentTime;
+    bedGain.gain.cancelScheduledValues(now);
+    bedGain.gain.setValueAtTime(bedGain.gain.value, now);
+    bedGain.gain.linearRampToValueAtTime(0.05 + 0.14 * strength, now + 0.14);
+    bedGain.gain.exponentialRampToValueAtTime(0.028, now + 2.2);
+    bedFilter.frequency.cancelScheduledValues(now);
+    bedFilter.frequency.setValueAtTime(bedFilter.frequency.value, now);
+    bedFilter.frequency.linearRampToValueAtTime(1150, now + 0.2);
+    bedFilter.frequency.exponentialRampToValueAtTime(540, now + 2.1);
   }
 
-  // Continuous tension: the bed swells as the ball nears either penalty area.
+  // A slow swell: the bed rises as the ball creeps toward either box.
   function setCrowdEnergy(level) {
-    if (!ctx || !crowdGain || !crowdFilter) return;
+    if (engine === null || bedGain === null || bedFilter === null) return;
     const clamped = Math.max(0, Math.min(1, level));
-    crowdGain.gain.setTargetAtTime(0.024 + clamped * 0.045, ctx.currentTime, 0.25);
-    crowdFilter.frequency.setTargetAtTime(500 + clamped * 380, ctx.currentTime, 0.25);
+    bedGain.gain.setTargetAtTime(0.024 + clamped * 0.045, engine.currentTime, 0.25);
+    bedFilter.frequency.setTargetAtTime(500 + clamped * 380, engine.currentTime, 0.25);
   }
 
   function toggleMute() {
     muted = !muted;
-    if (crowdGain && ctx) crowdGain.gain.setTargetAtTime(muted ? 0 : 0.025, ctx.currentTime, 0.05);
+    if (bedGain !== null && engine !== null) {
+      bedGain.gain.setTargetAtTime(muted ? 0 : 0.025, engine.currentTime, 0.05);
+    }
     return muted;
   }
 
   return {
-    unlock: ensureContext,
+    unlock: wakeContext,
     playKick,
     playWhistle,
     playPostClang,
